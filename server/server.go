@@ -27,6 +27,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/chatgptoauth"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -87,6 +88,10 @@ type Server struct {
 	// limits session row reads and last_seen_at writes.
 	sessions  sessionStore
 	sessCache sessionCache
+
+	chatgptMu     sync.Mutex
+	chatgptLogins map[string]*chatGPTLogin
+	chatgptClient chatGPTAPI // nil uses the fixed official OpenAI endpoints
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
@@ -472,6 +477,7 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 		return agent.Config{}, false
 	}
 	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	s.attachChatGPTTokenSource(&cfg, p.ID)
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -660,6 +666,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 		return agent.Config{}, false
 	}
 	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	s.attachChatGPTTokenSource(&cfg, p.ID)
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -1098,6 +1105,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/llm/pool", perm.Authenticated, s.pgLLMPoolStatus)
 	s.handle(mux, "POST /api/llm/pool/reset", perm.Authenticated, s.pgLLMPoolReset)
 	s.handle(mux, "POST /api/llm/models", perm.Authenticated, s.pgListModels)
+	s.handle(mux, "POST /api/llm/chatgpt/start", perm.Authenticated, s.startChatGPT)
+	s.handle(mux, "POST /api/llm/chatgpt/poll", perm.Authenticated, s.pollChatGPT)
+	s.handle(mux, "POST /api/llm/chatgpt/cancel", perm.Authenticated, s.cancelChatGPT)
 
 	// interception rule management
 	s.handle(mux, "GET /api/intercept/rules", perm.Authenticated, s.interceptListRules)
@@ -1184,6 +1194,12 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// OAuth alone returns without an ARTEX bearer header. It is confined
+		// to a one-use, session-owned state, not an API authentication bypass.
+		if r.URL.Path == "/auth/callback" {
+			s.chatGPTCallback(w, r)
+			return
+		}
 		// Document-only headers; the shared ones come from securityHeaders.
 		consoleHeaders(w.Header())
 		webui.ServeHTTP(w, r)
@@ -1706,6 +1722,10 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if chatgptoauth.IsCredentials(strings.TrimSpace(req.APIKey)) {
+		writeErr(w, 400, "test the saved ChatGPT profile; do not paste OAuth credentials")
+		return
+	}
 	// A stored profile must be tested AS STORED: the list-view test button
 	// sends only profile_id, and ConfigFrom's defaults for an empty
 	// provider/base_url point at the canonical provider endpoint, sending this
@@ -1827,6 +1847,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			if global.APIKey != "" {
 				if sameLLMCredentialRoute(cfg, global.Provider(), global.BaseURL, global.Proxy) {
 					cfg.APIKey = global.APIKey
+					cfg.ChatGPTTokenSource = global.ChatGPTTokenSource
 					if cfg.CustomHeaders == "" {
 						cfg.CustomHeaders = global.CustomHeaders
 					}
@@ -1843,6 +1864,9 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
 			return
 		}
+	}
+	if stored != nil && cfg.APIKey == strings.TrimSpace(stored.APIKey) {
+		s.attachChatGPTTokenSource(&cfg, stored.ID)
 	}
 	// The test sends a real request to the base URL and proxy the form names and
 	// returns the reply or the error text. Same guard as POST /api/llm/models:
@@ -4259,6 +4283,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		if *req.TriageProfileID > 0 {
 			if p, err := s.m.pg.ProfileByID(*req.TriageProfileID); err != nil || p == nil {
 				writeErr(w, 400, fmt.Sprintf("triage_profile_id %d does not match any LLM profile", *req.TriageProfileID))
+				return
+			} else if chatgptoauth.IsCredentials(p.APIKey) {
+				writeErr(w, 400, "ChatGPT subscription profiles cannot serve the separate triage endpoint")
 				return
 			}
 		}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/chatgptoauth"
 )
 
 // triageClient builds the advisory triage client from the configured profile, or
@@ -29,6 +30,9 @@ func (s *Server) triageClient() agent.TriageClient {
 	p, err := s.m.pg.ProfileByID(id)
 	if err != nil || p == nil {
 		return nil
+	}
+	if chatgptoauth.IsCredentials(p.APIKey) {
+		return nil // Subscription grants authorize Responses, never /systemone.
 	}
 	if strings.TrimSpace(p.BaseURL) == "" || strings.TrimSpace(p.Model) == "" {
 		return nil

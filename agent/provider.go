@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/chatgptoauth"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
@@ -105,6 +106,10 @@ type Config struct {
 	// then not applied: the transport carries its own. The server's connection
 	// test sets it to dial through its model URL guard.
 	HTTPTransport http.RoundTripper
+	// ChatGPTTokenSource owns persistent, serialized refresh for an OAuth
+	// registration. Its implementation must be comparable (a pointer or a
+	// comparable value containing the DB pointer and row identity).
+	ChatGPTTokenSource chatgptoauth.TokenSource
 	// RedirectPolicy, when non-nil, vets each redirect that HTTP client follows.
 	// An interface rather than a func field keeps Config comparable.
 	RedirectPolicy interface {
@@ -280,7 +285,7 @@ func FromEnv() (Config, bool) {
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
 		c.APIKey = oaiKey
-		if c.Model == "" {
+		if c.Model == "" && !chatgptoauth.IsCredentials(c.APIKey) {
 			c.Model = defaultOpenAIResponsesModel
 		}
 	case "ollama":
@@ -338,7 +343,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.Format = llm.FormatOpenAIResponses
 		// provider appends "/responses"; tolerate a full endpoint URL.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/responses"), "/")
-		if c.Model == "" {
+		if c.Model == "" && !chatgptoauth.IsCredentials(c.APIKey) {
 			c.Model = defaultOpenAIResponsesModel
 		}
 	case "ollama":
@@ -414,6 +419,12 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	chatGPT := chatgptoauth.IsCredentials(c.APIKey)
+	if chatGPT {
+		if err := validateChatGPTConfig(c); err != nil {
+			return nil, err
+		}
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -436,9 +447,21 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		// host; same-origin redirects still work.
 		client.CheckRedirect = sameOriginRedirect
 	}
+	if chatGPT {
+		qt := client.Transport.(quotaAwareTransport)
+		qt.base = &chatGPTTransport{base: qt.base, source: c.ChatGPTTokenSource}
+		client.Transport = qt
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	wireFormat := c.Format
 	baseURL := c.BaseURL
 	apiKey := c.APIKey
+	if chatGPT {
+		// Never pass the envelope or rotating credentials to the SDK, nor let
+		// its environment fallback choose a different endpoint.
+		baseURL = chatgptoauth.APIBaseURL
+		apiKey = chatGPTPlaceholder
+	}
 	// Ollama speaks OpenAI's Chat Completions on the wire. Bundle the keyless
 	// defaults here so an Ollama config can never leak toward the SDK's env-
 	// driven fallbacks: BaseURL to OpenAI's public endpoint, APIKey to
@@ -486,21 +509,31 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	lc.RetryInterval = c.Retry.ConnectInterval
 	lc.EmptyResponseRetries = c.Retry.EmptyAttempts
 	lc.EmptyResponseInterval = c.Retry.EmptyInterval
+	if chatGPT {
+		// Direct-route usage limits must not be blindly retried by Norma's
+		// generic 429/5xx loop. The host can apply its bounded recovery policy.
+		lc.MaxRetries = -1
+	}
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
-	if c.Options == (llmpolicy.Options{}) {
-		return llm.NewProvider(lc)
-	}
-	_, err = attachAffinity(client, &lc, c)
-	if err != nil {
-		return nil, err
+	if c.Options != (llmpolicy.Options{}) {
+		_, err = attachAffinity(client, &lc, c)
+		if err != nil {
+			return nil, err
+		}
 	}
 	inner, err := llm.NewProvider(lc)
 	if err != nil {
 		return nil, err
 	}
-	return &affinityProvider{inner: inner}, nil
+	if chatGPT {
+		inner = &chatGPTProvider{inner: inner}
+	}
+	if c.Options != (llmpolicy.Options{}) {
+		inner = &affinityProvider{inner: inner}
+	}
+	return inner, nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
@@ -684,6 +717,12 @@ func ValidateUserAgent(raw string) (string, error) {
 // SSE stream from flooding the log.
 func logTestConnection(c Config, capt *llmrec.Capture) {
 	attempts := capt.Attempts()
+	if chatgptoauth.IsCredentials(c.APIKey) {
+		for i, a := range attempts {
+			slog.Info("[llm-test] ChatGPT OAuth attempt", "attempt", i+1, "attempts", len(attempts), "status", a.Status)
+		}
+		return
+	}
 	if c.Format == FormatBedrockGateway {
 		if len(attempts) == 0 {
 			slog.Warn("[llm-test] bedrock-gateway: no HTTP request was sent")

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/chatgptoauth"
 	"github.com/Autumn-27/artex/config"
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
@@ -747,6 +748,9 @@ func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
 	p, err := m.pg.ActiveProfile()
 	if err != nil || p == nil {
 		return "", "", ""
+	}
+	if chatgptoauth.IsCredentials(p.APIKey) {
+		return "", "", "" // Never lend an OAuth envelope to a raw-key backend.
 	}
 	return p.BaseURL, p.APIKey, p.Model
 }

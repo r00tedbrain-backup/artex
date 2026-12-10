@@ -49,6 +49,7 @@ import {
   profileAffinityModes,
   profileSheetReducer,
 } from "./_state/profile-sheet.reducer";
+import { ChatGPTConnect } from "./chatgpt-connect";
 
 // Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -1207,7 +1208,7 @@ export default function LLMPage() {
             )}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
             <ZapIcon /> {t("Pool settings")}
             {poolOn && (
@@ -1219,6 +1220,7 @@ export default function LLMPage() {
           <Button size="sm" variant="outline" onClick={() => openEditor(null)}>
             <PlusIcon /> {t("Create")}
           </Button>
+          <ChatGPTConnect onConnected={load} />
         </div>
       </div>
 

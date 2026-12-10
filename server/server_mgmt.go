@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/chatgptoauth"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
@@ -2159,6 +2160,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
+	if chatgptoauth.IsCredentials(strings.TrimSpace(p.APIKey)) {
+		writeErr(w, 400, "use Connect ChatGPT to authorize a subscription; do not paste OAuth credentials")
+		return
+	}
 	var stored *db.LLMProfile
 	if p.ID != 0 {
 		var err error
@@ -2219,6 +2224,14 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 				p.ClearCustomHeaders = true
 			}
 		}
+	}
+	if stored != nil && chatgptoauth.IsCredentials(stored.APIKey) && strings.TrimSpace(p.APIKey) == "" {
+		cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, stored.APIKey, p.Proxy)
+		if cfg.Provider() != "openai-responses" || cfg.BaseURL != chatgptoauth.APIBaseURL || cfg.Proxy != "" {
+			writeErr(w, 400, "ChatGPT connections require their official OpenAI Responses route")
+			return
+		}
+		p.BaseURL = chatgptoauth.APIBaseURL
 	}
 	if p.Format == "bedrock-gateway" {
 		if _, err := agent.ParseBedrockGatewayHeaders(p.CustomHeaders); err != nil {
@@ -2911,6 +2924,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	provider := strings.TrimSpace(req.Provider)
+	if chatgptoauth.IsCredentials(apiKey) {
+		s.listChatGPTModels(w, r, storedProfile, agent.ConfigFrom(req.Provider, "", req.BaseURL, apiKey, req.Proxy))
+		return
+	}
 	// Ollama serves its model list keyless on the local server: no key gate.
 	if apiKey == "" && provider != "ollama" {
 		msg := "no API Key provided"

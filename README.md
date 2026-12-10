@@ -633,6 +633,11 @@ runtime supports it.
 }
 ```
 
+**ChatGPT subscription (this fork)**: in **System → LLM**, use **Connect ChatGPT**
+and authorize ARTEX in the browser. No API key is required; plan limits apply.
+It adds a separate profile without changing existing providers. See
+[setup and security notes](docs/chatgpt-subscription.md).
+
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:

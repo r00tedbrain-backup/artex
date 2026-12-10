@@ -1221,6 +1221,26 @@ export const api = {
   gc: (ttl = 86400) => post<{ removed: number }>(`/gc?ttl=${ttl}`, {}),
 
   // ---- LLM ----
+  startChatGPTLogin: (input: { name: string; model?: string }, signal?: AbortSignal) =>
+    http<{ login_id: string; authorization_url: string; expires_in: number; interval: number }>("/llm/chatgpt/start", {
+      method: "POST",
+      body: JSON.stringify(input),
+      signal,
+    }),
+  pollChatGPTLogin: (loginID: string, signal?: AbortSignal) =>
+    http<{
+      status: "pending" | "connected" | "expired" | "failed";
+      profile_id?: number;
+      error?: string;
+      interval?: number;
+    }>("/llm/chatgpt/poll", { method: "POST", body: JSON.stringify({ login_id: loginID }), signal }),
+  cancelChatGPTLogin: (loginID: string, signal?: AbortSignal) =>
+    http<{ ok: true }>("/llm/chatgpt/cancel", {
+      method: "POST",
+      body: JSON.stringify({ login_id: loginID }),
+      signal,
+      keepalive: true,
+    }),
   getLLM: () =>
     get<{
       configured: boolean;
