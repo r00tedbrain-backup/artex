@@ -9,12 +9,16 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/chatgptoauth"
+	"github.com/Autumn-27/artex/codexlocal"
 	"github.com/google/uuid"
 )
 
 const chatGPTKeyHint = "ChatGPT subscription"
 
 func profileKeyHint(key, previous string) string {
+	if codexlocal.IsConnection(key) {
+		return codexlocal.KeyHint
+	}
 	if chatgptoauth.IsCredentials(key) {
 		return chatGPTKeyHint
 	}

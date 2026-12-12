@@ -1192,7 +1192,7 @@ export type LLMPolicyInput = Pick<
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
+  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "codex";
   base_url?: string;
   proxy?: string;
   model: string;

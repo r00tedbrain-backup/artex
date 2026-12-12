@@ -188,6 +188,9 @@ ORDER BY is_default DESC, priority DESC, id ASC`)
 // SaveProfile inserts (id==0) or updates a profile. Empty apiKey on update keeps existing.
 func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
 	p.APIKey = strings.TrimSpace(p.APIKey)
+	if err := d.validateCodexProfile(p); err != nil {
+		return 0, err
+	}
 	if err := validateChatGPTProfile(p); err != nil {
 		return 0, err
 	}

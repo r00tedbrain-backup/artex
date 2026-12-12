@@ -38,6 +38,8 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	ctx, cancelPoll := context.WithCancelCause(ctx)
 	defer cancelPoll(nil)
+	ctx, closeCodex := withCodexRun(ctx)
+	defer closeCodex()
 	pollDet := newPollLoopDetector()
 	// The failure-loop guard is worker-only (WithFailLoopGuard): the engine
 	// settles a worker's ErrFailLoopDetected into an operator handoff and

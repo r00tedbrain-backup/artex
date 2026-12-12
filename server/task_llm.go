@@ -391,6 +391,9 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
 		}
+		if agent.IsCodexError(callErr) {
+			return llm.Message{}, "", total, callErr
+		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
 		if selection.profileID != 0 && !isQuotaExhaustedError(callErr) && ctx.Err() == nil {
@@ -533,6 +536,10 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				}
 				return
 			}
+			if agent.IsCodexError(streamErr) {
+				yield(llm.StreamEvent{}, streamErr)
+				return
+			}
 			// Non-quota failures on a chain profile escalate after a consecutive
 			// streak (#99), mirroring completeTaskLLM. Escalation only applies to
 			// uncommitted streams: once events reached the caller, replaying on a
@@ -650,7 +657,7 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 //   - context too long: replaying the same request is useless; the harness's reactive compaction is the backstop
 //   - deterministic 4xx rejection (400/401/403/404/422): every provider would fail the same way
 func isRetryableStreamError(err error) bool {
-	if err == nil {
+	if err == nil || agent.IsCodexError(err) {
 		return false
 	}
 	if isQuotaExhaustedError(err) {

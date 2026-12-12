@@ -32,6 +32,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/chatgptoauth"
+	"github.com/Autumn-27/artex/codexlocal"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
@@ -2287,9 +2288,11 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if p.Format == "bedrock-gateway" {
+	if p.Format == "bedrock-gateway" || p.Format == codexlocal.Format || codexlocal.IsConnection(p.APIKey) {
 		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
 		validate.CustomHeaders = p.CustomHeaders
+		validate.UserAgent, validate.SessionHeaderKey, validate.Options = p.UserAgent, p.SessionHeaderKey, p.Options
+		validate.ThinkingType, validate.RatePerSecond, validate.RatePerMinute = p.ThinkingType, p.RatePerSecond, p.RatePerMinute
 		if p.ID != 0 {
 			stored, _ := pg.ProfileByID(p.ID)
 			if stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
@@ -2801,6 +2804,13 @@ func isDefaultOllama(cfg agent.Config) bool {
 // proxy of a model config that is about to be saved: both must pass the model
 // URL guard, except the built-in Ollama default.
 func (s *Server) checkModelRoute(ctx context.Context, cfg agent.Config) error {
+	if cfg.Format == agent.FormatCodex {
+		if cfg.Proxy != "" {
+			return fmt.Errorf("Codex local connections do not accept a proxy")
+		}
+		_, err := codexlocal.Endpoint(cfg.BaseURL)
+		return err
+	}
 	guard := newModelURLGuard(s)
 	if p := strings.TrimSpace(cfg.Proxy); p != "" {
 		if _, err := guard.validateURL(ctx, p, "proxy"); err != nil {
@@ -2924,6 +2934,28 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	provider := strings.TrimSpace(req.Provider)
+	if provider == codexlocal.Format || codexlocal.IsConnection(apiKey) {
+		cfg := agent.ConfigFrom(provider, "", req.BaseURL, apiKey, req.Proxy)
+		prov, err := cfg.NewProvider()
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		discovery, ok := prov.(interface {
+			Models(context.Context) ([]string, error)
+		})
+		if !ok {
+			writeErr(w, 400, "local Codex credentials require the Codex provider")
+			return
+		}
+		models, err := discovery.Models(r.Context())
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "models": models})
+		return
+	}
 	if chatgptoauth.IsCredentials(apiKey) {
 		s.listChatGPTModels(w, r, storedProfile, agent.ConfigFrom(req.Provider, "", req.BaseURL, apiKey, req.Proxy))
 		return

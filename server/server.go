@@ -1882,7 +1882,12 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if cfg.Format == agent.FormatOllama && strings.TrimSpace(req.BaseURL) == "" {
+	if cfg.Format == agent.FormatCodex {
+		if err := s.checkModelRoute(r.Context(), cfg); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	} else if cfg.Format == agent.FormatOllama && strings.TrimSpace(req.BaseURL) == "" {
 		guard.allowDefaultOllama()
 	} else if strings.TrimSpace(cfg.BaseURL) != "" {
 		if _, err := guard.validateURL(r.Context(), cfg.BaseURL, "endpoint"); err != nil {
@@ -4284,8 +4289,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			if p, err := s.m.pg.ProfileByID(*req.TriageProfileID); err != nil || p == nil {
 				writeErr(w, 400, fmt.Sprintf("triage_profile_id %d does not match any LLM profile", *req.TriageProfileID))
 				return
-			} else if chatgptoauth.IsCredentials(p.APIKey) {
-				writeErr(w, 400, "ChatGPT subscription profiles cannot serve the separate triage endpoint")
+			} else if p.Format == string(agent.FormatCodex) || chatgptoauth.IsCredentials(p.APIKey) {
+				writeErr(w, 400, "ChatGPT subscription and Codex profiles cannot serve the separate triage endpoint")
 				return
 			}
 		}

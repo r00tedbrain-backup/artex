@@ -8,19 +8,14 @@ import {
 import { setSlice } from "@/lib/reducers/slice";
 import type { LLMProfile, LLMRetryOverride } from "@/lib/types";
 
-export function profileAffinityModes(
-  profile?: Partial<LLMProfile> | null,
-): Pick<ProfileForm, "sessionHeaderMode" | "sessionRecoveryMode" | "promptCacheKeyMode"> {
-  return {
-    sessionHeaderMode: profile?.session_header_mode ?? (profile?.session_header_key?.trim() ? "custom" : "off"),
-    sessionRecoveryMode: profile?.session_recovery_mode ?? "off",
-    promptCacheKeyMode: profile?.prompt_cache_key_mode ?? "off",
-  };
-}
+import { CODEX_DEFAULT_BASE_URL, normalizeCodexForm } from "./profile-form";
+
+export { profileAffinityModes } from "./profile-form";
 
 // LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
 // keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
-export type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway";
+// Codex is a separate local ChatGPT session, never an OpenAI API format.
+export type ProfileFormat = LLMProfile["format"];
 
 export type ProfileForm = {
   name: string;
@@ -73,6 +68,7 @@ type ProfileSheetRequest = "test" | "save" | "models";
 export type ProfileSheetState = {
   form: ProfileForm;
   keyHint: string;
+  tokenError: string;
   models: ModelPicker;
   requests: Requests<ProfileSheetRequest>;
 };
@@ -88,8 +84,9 @@ export type ProfileSheetAction =
   | { type: "customHeadersChanged"; customHeaders: string }
   /** Ticking "clear saved headers" empties the typed headers. */
   | { type: "clearCustomHeadersChanged"; clear: boolean }
+  | { type: "tokenRejected"; error: string }
   | { type: "modelsLoadStarted" }
-  | { type: "modelsLoaded"; models: string[] }
+  | { type: "modelsLoaded"; models: string[]; format?: ProfileFormat }
   | { type: "modelsOpenChanged"; open: boolean }
   | { type: "modelQueryChanged"; query: string }
   | { type: "modelPicked"; model: string };
@@ -97,7 +94,13 @@ export type ProfileSheetAction =
 const CLOSED_PICKER: ModelPicker = { items: [], open: false, query: "" };
 
 export function createProfileSheetState(form: ProfileForm, keyHint: string): ProfileSheetState {
-  return { form, keyHint, models: CLOSED_PICKER, requests: createRequests(["test", "save", "models"]) };
+  return {
+    form: normalizeCodexForm(form),
+    keyHint,
+    tokenError: "",
+    models: CLOSED_PICKER,
+    requests: createRequests(["test", "save", "models"]),
+  };
 }
 
 export function profileSheetReducer(state: ProfileSheetState, action: ProfileSheetAction): ProfileSheetState {
@@ -107,15 +110,44 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
   switch (action.type) {
     case "opened":
       // Busy flags are left alone: they belong to requests that may still be in flight.
-      return { ...state, form: action.form, keyHint: action.keyHint, models: CLOSED_PICKER };
-    case "formFieldChanged":
-      return { ...state, form: { ...state.form, ...action.patch } };
+      return {
+        ...state,
+        form: normalizeCodexForm(action.form),
+        keyHint: action.keyHint,
+        tokenError: "",
+        models: CLOSED_PICKER,
+      };
+    case "formFieldChanged": {
+      const form = { ...state.form, ...action.patch };
+      const crossesCodex =
+        form.format !== state.form.format && (form.format === "codex" || state.form.format === "codex");
+      if (crossesCodex) {
+        return {
+          ...state,
+          form: normalizeCodexForm({
+            ...form,
+            compatPreset: action.patch.compatPreset ?? false,
+            baseUrl: form.format === "codex" ? CODEX_DEFAULT_BASE_URL : "",
+            model: "",
+            apiKey: "",
+            poolExclude: form.format === "codex",
+            clearCustomHeaders: false,
+          }),
+          keyHint: "",
+          tokenError: "",
+          models: CLOSED_PICKER,
+        };
+      }
+      return { ...state, form, tokenError: action.patch.apiKey !== undefined ? "" : state.tokenError };
+    }
     case "customHeadersChanged":
       return { ...state, form: { ...state.form, customHeaders: action.customHeaders, clearCustomHeaders: false } };
     case "clearCustomHeadersChanged": {
       const customHeaders = action.clear ? "" : state.form.customHeaders;
       return { ...state, form: { ...state.form, clearCustomHeaders: action.clear, customHeaders } };
     }
+    case "tokenRejected":
+      return { ...state, tokenError: action.error };
     case "modelsLoadStarted":
       return {
         ...state,
@@ -123,6 +155,7 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
         requests: requestReducer<ProfileSheetRequest>(state.requests, { type: "request/started", key: "models" }),
       };
     case "modelsLoaded":
+      if (action.format && action.format !== state.form.format) return state;
       return { ...state, models: { ...state.models, items: action.models, open: true } };
     case "modelsOpenChanged":
       return {

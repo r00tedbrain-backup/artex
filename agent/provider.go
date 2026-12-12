@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/chatgptoauth"
+	"github.com/Autumn-27/artex/codexlocal"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
@@ -276,6 +277,15 @@ func FromEnv() (Config, bool) {
 		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
 	}
 	switch prov {
+	case codexlocal.Format:
+		c.Format = FormatCodex
+		c.APIKey = strings.TrimSpace(os.Getenv("ARTEX_LLM_API_KEY"))
+		if c.BaseURL == "" {
+			c.BaseURL = codexlocal.DefaultURL
+		}
+		if c.Model == "" {
+			c.Model = "gpt-6-sol"
+		}
 	case "openai":
 		c.Format = llm.FormatOpenAI
 		c.APIKey = oaiKey
@@ -332,6 +342,14 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		Stream:  true, // streaming by default; the caller overrides per profile
 	}
 	switch strings.TrimSpace(provider) {
+	case codexlocal.Format:
+		c.Format = FormatCodex
+		if c.BaseURL == "" {
+			c.BaseURL = codexlocal.DefaultURL
+		}
+		if c.Model == "" {
+			c.Model = "gpt-6-sol"
+		}
 	case "openai":
 		c.Format = llm.FormatOpenAI
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
@@ -385,6 +403,8 @@ func isFalsy(s string) bool {
 // ("anthropic"/"openai"/"openai-responses"/"ollama").
 func (c Config) Provider() string {
 	switch c.Format {
+	case FormatCodex:
+		return codexlocal.Format
 	case llm.FormatOpenAI:
 		return "openai"
 	case llm.FormatOpenAIResponses:
@@ -419,6 +439,9 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	if c.Format == FormatCodex || codexlocal.IsConnection(c.APIKey) {
+		return newCodexProvider(c)
+	}
 	chatGPT := chatgptoauth.IsCredentials(c.APIKey)
 	if chatGPT {
 		if err := validateChatGPTConfig(c); err != nil {

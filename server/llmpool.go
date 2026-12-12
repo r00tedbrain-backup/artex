@@ -246,6 +246,9 @@ func (h *healthSync) loop(ctx context.Context) {
 // provider cache so every agent pointing at the same profile shares one provider
 // (hence one rate limiter). Returns nil when the profile can't be built.
 func (s *Server) poolMember(p *db.LLMProfile, rank int) *llmpool.Member {
+	if p.Format == string(agent.FormatCodex) {
+		return nil // Never an implicit fallback target, including when globally active.
+	}
 	prov, cfg, ok := s.providerForProfile(p.ID)
 	if !ok {
 		return nil
@@ -271,7 +274,7 @@ func (s *Server) poolMember(p *db.LLMProfile, rank int) *llmpool.Member {
 func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Config) *llmpool.Pool {
 	// A subscription limit must not silently switch to separately billed API
 	// credentials. An explicitly configured task chain remains a user choice.
-	if chatgptoauth.IsCredentials(headCfg.APIKey) {
+	if headCfg.Format == agent.FormatCodex || chatgptoauth.IsCredentials(headCfg.APIKey) {
 		return nil
 	}
 	if s.m == nil || s.m.pg == nil || !s.m.LLMPoolEnabled() {
