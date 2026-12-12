@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -109,6 +110,53 @@ func TestCodexLiveCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("Official app-server, ChatGPT account, advertised Blue model, and native safety overrides verified; no inference")
+}
+
+func TestCodexLiveParallelTurnsIgnoreBroadcastThreadClose(t *testing.T) {
+	p := liveCodex(t)
+	if os.Getenv("ARTEX_CODEX_LIVE_INFERENCE") != "1" {
+		t.Skip("live inference requires an explicit opt-in and uses subscription quota")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	request := func(marker string) llm.CompletionRequest {
+		return llm.CompletionRequest{
+			System:   []string{"Benign parallel lifecycle test. Reason internally for about ten seconds, then reply with exactly " + marker + ". Do not call tools."},
+			Messages: []llm.Message{llm.UserText("Return only " + marker + " after the brief internal delay.")},
+		}
+	}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	type result struct {
+		text string
+		stop string
+		err  error
+	}
+	firstDone := make(chan result, 1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ctx, closeRun := withCodexRun(ctx)
+		defer closeRun()
+		close(started)
+		text, stop, _, err := p.Complete(ctx, request("ARTEX_PARALLEL_ONE_OK"))
+		firstDone <- result{text: text.Text(), stop: stop, err: err}
+		<-release
+	}()
+	<-started
+	ctx, closeRun := withCodexRun(ctx)
+	second, stop, _, err := p.Complete(ctx, request("ARTEX_PARALLEL_TWO_OK"))
+	closeRun()
+	close(release)
+	first := <-firstDone
+	if first.err != nil || first.stop != "end_turn" || !strings.Contains(first.text, "ARTEX_PARALLEL_ONE_OK") {
+		t.Fatalf("first parallel turn after second thread close: stop=%q err=%v", first.stop, first.err)
+	}
+	if err != nil || stop != "end_turn" || !strings.Contains(second.Text(), "ARTEX_PARALLEL_TWO_OK") {
+		t.Fatalf("second parallel turn: stop=%q err=%v", stop, err)
+	}
+	wg.Wait()
 }
 
 func TestCodexLiveTextAndTool(t *testing.T) {

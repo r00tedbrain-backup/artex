@@ -949,6 +949,24 @@ func TestCodexParallelCapturedRunsOwnTheirThreads(t *testing.T) {
 	}
 }
 
+func TestCodexParallelCapturedRunsIgnoreBroadcastLifecycleFromOtherThreads(t *testing.T) {
+	mock := newCodexMock(t, codexMockScript{onTurn: func(p *codexMockPeer) {
+		// The real app-server broadcasts lifecycle/accounting notifications from
+		// other workers to this connection. They must not poison the owned turn.
+		p.notify("thread/closed", map[string]any{"threadId": "another-workers-thread"})
+		p.notify("thread/tokenUsage/updated", map[string]any{
+			"threadId": "another-workers-thread", "turnId": "another-workers-turn",
+			"tokenUsage": map[string]any{"total": map[string]int{"inputTokens": 99999}},
+		})
+		p.finish("owned answer survives foreign broadcast")
+	}})
+	p, ctx, req := mock.provider(t), codexMockRun(t), codexMockRequest()
+	message, stop, _, err := p.Complete(ctx, req)
+	if err != nil || stop != "end_turn" || message.Text() != "owned answer survives foreign broadcast" {
+		t.Fatalf("foreign broadcast lifecycle poisoned owned turn: stop=%q err=%v", stop, err)
+	}
+}
+
 func TestCodexCancellationAndRunCloseInterruptOwnedTurn(t *testing.T) {
 	for _, mode := range []string{"cancel-active-turn", "close-active-run", "close-suspended-run"} {
 		t.Run(mode, func(t *testing.T) {

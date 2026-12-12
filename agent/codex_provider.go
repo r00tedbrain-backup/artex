@@ -640,7 +640,15 @@ func (s *codexState) segment(ctx context.Context) (llm.Message, string, error) {
 			return message, "", codexError("invalid app-server event")
 		}
 		if params.ThreadID != "" && params.ThreadID != s.thread {
-			return message, "", codexError("app-server event belongs to a different thread")
+			switch frame.Method {
+			case "thread/closed", "thread/tokenUsage/updated":
+				// These lifecycle/accounting notifications are broadcast to every
+				// app-server connection. Another worker closing its own ephemeral
+				// thread says nothing about this owned turn.
+				continue
+			default:
+				return message, "", codexError("app-server event belongs to a different thread")
+			}
 		}
 		switch frame.Method {
 		case "account/updated":
